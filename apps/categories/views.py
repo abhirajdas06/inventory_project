@@ -1613,7 +1613,7 @@ def export_inventory(request, kind, state='live'):
         return JsonResponse({'error': 'Unknown export'}, status=404)
     if not can_export(request.user, state):
         return HttpResponseForbidden('You do not have permission to export this list')
-    import csv
+    from apps.categories.exports import inventory_export_response
     config = LIST_MODELS[kind]
     selected_status = request.GET.get('status', '').strip()
     if state == 'faulty':
@@ -1624,26 +1624,8 @@ def export_inventory(request, kind, state='live'):
         qs = _scoped_queryset(config, sold=state == 'sold')
         if state == 'sold' and selected_status:
             qs = qs.filter(latest_status=selected_status)
-    response = HttpResponse(content_type='text/csv')
-    response['Content-Disposition'] = f'attachment; filename="{kind}-{state}.csv"'
-    writer = csv.writer(response)
-    writer.writerow([label for label, _ in config['fields']] + [
-        'Store', 'Status', 'Client', 'Invoice', 'OLF / DC No', 'Stock Out Date', 'Last Audit', 'Created On'
-    ])
-    for item in qs.iterator(chunk_size=1000):
-        writer.writerow([
-            _resolve_attr(item, path) for _, path in config['fields']
-        ] + [
-            item.latest_location or '',
-            item.latest_status or '',
-            item.latest_client or '',
-            item.latest_invoice or '',
-            item.latest_olf_dc or '',
-            item.latest_out_date or '',
-            item.last_audit_date or '',
-            item.created_at,
-        ])
-    return response
+    # Same columns as the warehouse master sheets (and the import templates).
+    return inventory_export_response(qs.order_by('id'), config['model'], config['label'], state, kind)
 
 
 CONTROLLER_EXPORT_HEADERS = [

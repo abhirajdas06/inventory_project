@@ -305,6 +305,17 @@ SERVER_EXPORT_HEADERS = [
 ]
 
 
+def _export_components(server, state):
+    """Component rows for a server export: in-stock parts for live / faulty,
+    the parts that went out with it for a sold export."""
+    if state != 'sold':
+        return _in_stock_components(server)
+    latest = InventoryTransaction.objects.filter(product=OuterRef('product')).order_by('-created_at', '-id')
+    return (server.components.select_related('product', 'product__category')
+            .annotate(latest_type=Subquery(latest.values('transaction_type')[:1]))
+            .filter(latest_type='OUT').order_by('id'))
+
+
 def _in_stock_components(server):
     """In-stock components of a server (excludes stocked-out / frozen)."""
     latest = InventoryTransaction.objects.filter(
@@ -355,7 +366,8 @@ def export_servers(request, state='live'):
     wb = Workbook()
     ws = wb.active
     ws.title = 'Servers'
-    ws.append(SERVER_EXPORT_HEADERS)
+    from apps.categories.exports import tail_columns, tail_values
+    ws.append(SERVER_EXPORT_HEADERS + tail_columns(state))
     header_fill = PatternFill(fill_type='solid', fgColor='DCEBFF')
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -387,9 +399,9 @@ def export_servers(request, state='live'):
             server.reference_location or '',
             '',  # cabinet has no parent
             server.remark or '',
-        ])
+        ] + tail_values(server, state))
         # In-stock component rows, grouped under the cabinet
-        for c in _in_stock_components(server):
+        for c in _export_components(server, state):
             if c.product_id == server.product_id or (c.spare_type or '').upper() == 'CABINET':
                 continue  # the cabinet itself is already written as the first row
             ws.append([
@@ -413,7 +425,7 @@ def export_servers(request, state='live'):
                 c.reference_location or '',
                 cabinet_serial,  # parent-child → cabinet serial
                 c.remark or '',
-            ])
+            ] + tail_values(server, state))
 
     stream = BytesIO()
     wb.save(stream)

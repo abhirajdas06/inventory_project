@@ -13,6 +13,15 @@ from apps.core.models import Brand, Product, SpareCategory, UserProfile
 from apps.inventory.models import InventoryTransaction
 
 
+def xlsx_text(response):
+    """All cell values of an Excel download, as one string (for assertIn)."""
+    from io import BytesIO
+    from openpyxl import load_workbook
+    book = load_workbook(BytesIO(response.content), read_only=True)
+    return '\n'.join(' | '.join('' if v is None else str(v) for v in row)
+                     for ws in book.worksheets for row in ws.iter_rows(values_only=True))
+
+
 class AuthAndNetworkingSpareTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='owner', password='pass12345')
@@ -695,6 +704,6 @@ class AuthAndNetworkingSpareTests(TestCase):
         export_url = reverse('inventory_export', kwargs={'kind': 'card', 'state': 'sold'})
         export_res = self.client.get(export_url + '?status=SALE')
         self.assertEqual(export_res.status_code, 200)
-        content = export_res.content.decode('utf-8')
+        content = xlsx_text(export_res)
         self.assertIn('SERIALCARD1', content)
         self.assertNotIn('SERIALCARD2', content)

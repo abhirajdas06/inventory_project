@@ -180,6 +180,7 @@ def create_product_and_cpu(data):
         ghz=data.get('ghz'),
         frequency=data.get('frequency'),
         cache=data.get('cache'),
+        gen=data.get('gen'),
         barcode=data.get('barcode') or None,  # blank -> NULL (unique column)
         location=data.get('location'),
         reference_location=data.get('reference_location'),
@@ -353,6 +354,7 @@ def create_product_and_memory(data):
         ddr_version= data.get('ddr_version'),
         frequency  = data.get('frequency'),
         rank       = data.get('rank'),
+        new_location = data.get('new_location'),
         qty        = data.get('qty') or 1,
         barcode    = data.get('barcode') or None,  # blank -> NULL (unique column)
         location           = data.get('location'),
@@ -524,6 +526,7 @@ def create_product_and_harddisk(data):
         gb_s           = data.get('gb_s'),
         barcode        = data.get('barcode') or None,  # blank -> NULL (unique column)
         tray_barcode   = data.get('tray_barcode'),
+        sheet_status   = data.get('sheet_status'),
         location           = data.get('location'),
         reference_location = data.get('reference_location'),
         remark             = data.get('remark'),

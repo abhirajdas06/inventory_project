@@ -282,6 +282,13 @@ for _srv_key, _srv_slug in SERVER_GROUP_IMPORTS.items():
 # doesn't have it) would suddenly fail with "Missing columns: ...".
 REQUIRED_HEADERS = {key: set(headers) for key, headers in HEADER_MAPS.items()}
 
+# Optional columns (read when present, never required): added after the
+# required-headers snapshot above.
+HEADER_MAPS['cpu']['GEN'] = 'gen'
+HEADER_MAPS['memory']['New Location'] = 'new_location'
+for _hdd_key in ('harddisk', 'harddisk_25', 'harddisk_35'):
+    HEADER_MAPS[_hdd_key]['Status'] = 'sheet_status'
+
 
 def _spare_subcategory_creator(canonical_category):
     """A CREATE_BY_KEY entry that stocks in a Spare with a fixed category —
@@ -364,11 +371,41 @@ def _alias_family(model_key):
     return 'harddisk' if base in HARDDISK_IMPORT_KEYS else base
 
 
+# Spellings used across the master sheets for the same column, for any
+# import: used only when the import doesn't know the sheet's own spelling.
+GENERIC_HEADER_ALIASES = {
+    'MODEL NO': ('MODEL',),
+    'MODEL': ('MODEL NO',),
+    'QUANTITY': ('QTY',),
+    'WORKING/NONWORKING': ('WORKING/NOT WORKING',),
+    'BARCODE': ('BARCODE NO',),
+    'BARCODE NO': ('BARCODE',),
+    'CARD BARCODE': ('BARCODE',),
+    'REMARKS': ('REMARK', 'REMARK(DESCRIBE EXACT ISSUE)'),
+    'REMARK': ('REMARKS', 'REMARK(DESCRIBE EXACT ISSUE)', 'REMARK (DESCRIBE EXACT ISSUE)'),
+}
+
+
+def _loose(header):
+    """'Alt Serial No.' / 'Alt Serial. no' / 'Remark (Describe…)' -> one form."""
+    return ''.join(ch for ch in _normalize_header(header) if ch not in ' .')
+
+
 def _sheet_header(header, model_key):
-    """Normalised sheet header, with known spelling variants mapped to the
-    header the import expects."""
+    """Normalised sheet header, mapped to the header the import expects when
+    the sheet spells it differently (spaces / dots / known variants)."""
     key = _normalize_header(header)
-    return HEADER_ALIASES.get(_alias_family(model_key), {}).get(key, key)
+    key = HEADER_ALIASES.get(_alias_family(model_key), {}).get(key, key)
+    known = {_normalize_header(h) for h in HEADER_MAPS.get(model_key or '', {})}
+    if not known or key in known:
+        return key
+    loose = {_loose(h): h for h in known}
+    if _loose(key) in loose:
+        return loose[_loose(key)]
+    for alias in GENERIC_HEADER_ALIASES.get(key, ()):
+        if alias in known:
+            return alias
+    return key
 
 
 def _blank(value):

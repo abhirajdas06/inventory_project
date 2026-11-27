@@ -14,6 +14,15 @@ from apps.core.permissions import has_permission
 from apps.inventory.models import InventoryTransaction
 
 
+def xlsx_text(response):
+    """All cell values of an Excel download, as one string (for assertIn)."""
+    from io import BytesIO
+    from openpyxl import load_workbook
+    book = load_workbook(BytesIO(response.content), read_only=True)
+    return '\n'.join(' | '.join('' if v is None else str(v) for v in row)
+                     for ws in book.worksheets for row in ws.iter_rows(values_only=True))
+
+
 class StockOutImportTests(TestCase):
     def test_every_category_has_a_stock_out_template(self):
         for base in ('battery', 'card', 'cpu', 'harddisk', 'memory',
@@ -912,7 +921,7 @@ class SpareSubcategoryRoutingTests(TestCase):
         self.assertNotIn('ROUTE-BATTERY-1', html)
 
     def test_export_scoped_to_category(self):
-        csv = self.client.get(reverse('inventory_export', args=['spare_cable', 'live'])).content.decode()
+        csv = xlsx_text(self.client.get(reverse('inventory_export', args=['spare_cable', 'live'])))
         self.assertIn('ROUTE-CABLE-1', csv)
         self.assertNotIn('ROUTE-BATTERY-1', csv)
 
@@ -2821,7 +2830,7 @@ class ExportPermissionTests(TestCase):
 
     def test_faulty_and_stock_status_exports_have_the_right_rows(self):
         self._login(['export_faulty', 'export_sold'])
-        faulty = self.client.get(reverse('inventory_export', args=['spare_cable', 'faulty'])).content.decode()
+        faulty = xlsx_text(self.client.get(reverse('inventory_export', args=['spare_cable', 'faulty'])))
         self.assertIn('SN-EXP-FLT', faulty)
         self.assertNotIn('SN-EXP-LIVE', faulty)
         rent = self.client.get(reverse('stock_out_status_export', args=['RENT'])).content.decode()
@@ -2909,3 +2918,87 @@ class ProductNameFollowsUpdatesTests(TestCase):
         self._import('card', [{col['barcode']: 'PN-CARD', col['brand_model_no']: 'P840AR'}])
         card.product.refresh_from_db()
         self.assertEqual(card.product.name, 'CARD - P840AR - HP')
+
+
+class SheetLayoutExportTests(TestCase):
+    """Exports use the master sheets' columns, for live and stocked-out stock."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='sl-admin', password='pass12345')
+        UserProfile.objects.create(user=self.user, role='ADMIN')
+        self.client.force_login(self.user)
+
+    def _sheet(self, url):
+        res = self.client.get(url)
+        self.assertEqual(res.status_code, 200, url)
+        self.assertIn('spreadsheetml', res['Content-Type'])
+        rows = list(load_workbook(BytesIO(res.content), read_only=True).worksheets[0].iter_rows(values_only=True))
+        return list(rows[0]), [dict(zip(rows[0], r)) for r in rows[1:]]
+
+    def test_every_family_has_its_sheet_columns(self):
+        from apps.categories.exports import (CARD_COLUMNS, CPU_COLUMNS, HARDDISK_COLUMNS, LIVE_TAIL, MEMORY_COLUMNS,
+                                             NETWORKING_COLUMNS, OUT_TAIL, RAILKIT_COLUMNS, SFP_COLUMNS, SPARE_COLUMNS)
+        cases = {'spare_cable': SPARE_COLUMNS, 'card': CARD_COLUMNS, 'cpu': CPU_COLUMNS, 'memory': MEMORY_COLUMNS,
+                 'harddisk_25': HARDDISK_COLUMNS, 'sfp': SFP_COLUMNS, 'railkit': RAILKIT_COLUMNS,
+                 'networking_spare': NETWORKING_COLUMNS}
+        for kind, columns in cases.items():
+            head, _ = self._sheet(reverse('inventory_export', args=[kind, 'live']))
+            self.assertEqual(head, columns + LIVE_TAIL, kind)
+            head, _ = self._sheet(reverse('inventory_export', args=[kind, 'sold']))
+            self.assertEqual(head, columns + OUT_TAIL, kind)
+
+    def test_values_fill_every_column(self):
+        from apps.categories.models import CPU, Spare
+        cat = SpareCategory.objects.get_or_create(name='PROCESSOR')[0]
+        p = Product.objects.create(category=cat, serial_no='SL-CPU-SN', name='cpu')
+        CPU.objects.create(product=p, barcode='SL-CPU', model='E5-2680', part_no='SR1A6', no_of_cores='10',
+                           no_of_threads='20', ghz='2.8', frequency='2800', cache='25MB', gen='V2', location='Box 1',
+                           reference_location='REF', remark='ok')
+        InventoryTransaction.objects.create(product=p, transaction_type='IN', store_location='WH2', stock_status='LIVE')
+        _, rows = self._sheet(reverse('inventory_export', args=['cpu', 'live']))
+        row = rows[0]
+        self.assertEqual((row['Sr.No'], row['Product'], row['Model'], row['No of Cores'], row['GHZ'], row['GEN'], row['Barcode'],
+                          row['Location'], row['Store'], row['Stock In Status']),
+                         (1, 'PROCESSOR', 'E5-2680', '10', '2.8', 'V2', 'SL-CPU', 'Box 1', 'WH2', 'LIVE'))
+
+        sold = _barcoded_item('SL-SOLD', category='CABLE')
+        Spare.objects.filter(product=sold).update(model='D2600', specs='2M', alt_serial_no='ALT-1', qty=3)
+        InventoryTransaction.objects.create(product=sold, transaction_type='OUT', store_location='WH1', stock_status='SALE',
+                                            client_name='Acme', invoice_no='INV-1', olf_dc_number='DC-1')
+        _, rows = self._sheet(reverse('inventory_export', args=['spare_cable', 'sold']) + '?status=SALE')
+        row = rows[0]
+        self.assertEqual((row['Barcode No'], row['Model'], row['Specs'], row['Alt Serial. no'], row['QTY'],
+                          row['Client Name'], row['Invoice No'], row['OLF / DC No'], row['Stock Status']),
+                         ('SL-SOLD', 'D2600', '2M', 'ALT-1', 3, 'Acme', 'INV-1', 'DC-1', 'SALE'))
+
+    def test_live_export_imports_straight_back(self):
+        from apps.core.importers import REQUIRED_HEADERS, _normalize_header, _sheet_header
+        for kind in ('spare_cable', 'card', 'cpu', 'memory', 'harddisk_25', 'sfp', 'railkit', 'networking_spare'):
+            head, _ = self._sheet(reverse('inventory_export', args=[kind, 'live']))
+            present = {_sheet_header(h, kind) for h in head}
+            missing = [h for h in REQUIRED_HEADERS[kind] if _normalize_header(h) not in present]
+            self.assertEqual(missing, [], kind)
+
+    def test_sold_server_export_includes_its_parts(self):
+        from apps.servers.models import ServerComponent
+        cat = SpareCategory.objects.get_or_create(name='SERVER')[0]
+        sp = Product.objects.create(category=cat, serial_no='SL-SRV', name='Server')
+        server = Server.objects.create(product=sp, service_tag='SL-SRV', machine_no='M1', group='rack_server', model='R630')
+        InventoryTransaction.objects.create(product=sp, transaction_type='IN', store_location='WH1', stock_status='LIVE')
+        part = _barcoded_item('SL-SRV-MB', category='MOTHER BOARD')
+        ServerComponent.objects.create(server=server, product=part, spare_type='MOTHER BOARD', barcode='SL-SRV-MB')
+        self.client.post(reverse('stock_out'), {'product_id': sp.id, 'stock_status': 'SALE', 'client_name': 'Acme', 'invoice_no': 'INV-9'})
+        head, rows = self._sheet(reverse('server_export', args=['sold']) + '?group=rack_server')
+        self.assertEqual(head[-6:], ['Store', 'Client Name', 'Invoice No', 'OLF / DC No', 'Stock Status', 'Stock Out Date'])
+        self.assertEqual([r['Spares Type'] for r in rows], ['CABINET', 'MOTHER BOARD'])
+        self.assertEqual({r['Client Name'] for r in rows}, {'Acme'})
+
+    def test_extra_sheet_columns_import(self):
+        from apps.categories.models import HardDisk, Memory
+        headers = list(HEADER_MAPS['memory'].keys())
+        self.assertIn('New Location', headers)
+        self.assertIn('Status', HEADER_MAPS['harddisk_25'])
+        self.assertIn('GEN', HEADER_MAPS['cpu'])
+        from apps.core.importers import REQUIRED_HEADERS
+        for key, col in (('memory', 'New Location'), ('harddisk_25', 'Status'), ('cpu', 'GEN')):
+            self.assertNotIn(col, REQUIRED_HEADERS[key])  # optional: old sheets without it still import

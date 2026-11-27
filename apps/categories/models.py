@@ -127,6 +127,7 @@ class CPU(models.Model):
     no_of_threads = models.CharField(max_length=20, null=True, blank=True)
     ghz = models.CharField(max_length=20, null=True, blank=True)
     frequency = models.CharField(max_length=50, null=True, blank=True)
+    gen = models.CharField(max_length=50, null=True, blank=True)  # generation, from the CPU sheet's GEN column
     cache = models.CharField(max_length=50, null=True, blank=True)
 
     barcode = models.CharField(max_length=100, null=True, blank=True, unique=True)
@@ -228,6 +229,7 @@ class Memory(models.Model):
     ddr_version = models.CharField(max_length=20,  null=True, blank=True)   # e.g. PC3
     frequency   = models.CharField(max_length=30,  null=True, blank=True)   # e.g. 12800R
     rank        = models.CharField(max_length=20,  null=True, blank=True)   # e.g. 2R*4
+    new_location = models.CharField(max_length=100, null=True, blank=True)  # MEMORY sheet "New Location" (e.g. UPDATED)
  
     qty     = models.IntegerField(default=1)
     barcode = models.CharField(max_length=100, null=True, blank=True, unique=True)
@@ -405,6 +407,7 @@ class HardDisk(models.Model):
  
     barcode      = models.CharField(max_length=100, null=True, blank=True, unique=True)
     tray_barcode = models.CharField(max_length=100, null=True, blank=True)
+    sheet_status = models.CharField(max_length=50, null=True, blank=True)  # HARDDISK sheet "Status" (e.g. VERIFIED)
  
     location           = models.CharField(max_length=255, null=True, blank=True)
     reference_location = models.CharField(max_length=255, null=True, blank=True)
