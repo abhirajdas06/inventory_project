@@ -3002,3 +3002,98 @@ class SheetLayoutExportTests(TestCase):
         from apps.core.importers import REQUIRED_HEADERS
         for key, col in (('memory', 'New Location'), ('harddisk_25', 'Status'), ('cpu', 'GEN')):
             self.assertNotIn(col, REQUIRED_HEADERS[key])  # optional: old sheets without it still import
+
+
+class TransferReferenceLocationTests(TestCase):
+    """Reference Location is optional per transferred item: only items given a
+    value change, and a product type without that field is skipped, not an error."""
+
+    def setUp(self):
+        from apps.categories.models import Spare
+        self.user = User.objects.create_user(username='rl-admin', password='pass12345')
+        UserProfile.objects.create(user=self.user, role='ADMIN')
+        self.client.force_login(self.user)
+        self.items = [_barcoded_item(f'RL-{i}') for i in range(5)]
+        Spare.objects.filter(product__in=self.items).update(location='Old', reference_location='OLD REF')
+
+    def _xlsx(self, header, rows):
+        book = Workbook()
+        book.active.append(header)
+        for row in rows:
+            book.active.append(list(row))
+        stream = BytesIO()
+        book.save(stream)
+        return SimpleUploadedFile('rl.xlsx', stream.getvalue())
+
+    def _json(self, name, tr, rows):
+        import json
+        res = self.client.post(reverse(name, args=[tr]), json.dumps({'rows': rows}), content_type='application/json')
+        self.assertEqual(res.status_code, 200)
+        return res.json()
+
+    def _read(self, header, rows):
+        return self.client.post(reverse('transfer_read_file'), {'file': self._xlsx(header, rows)}).json()['rows']
+
+    def _refs(self):
+        from apps.categories.models import Spare
+        return list(Spare.objects.filter(product__in=self.items).order_by('barcode').values_list('reference_location', flat=True))
+
+    def _bulk_request(self, header=('Barcode No',), rows=None):
+        rows = rows or [(f'RL-{i}',) for i in range(5)]
+        tr = self.client.post(reverse('transfer_start'), {'source_warehouse': 'WH1', 'destination_warehouse': 'WH2'}).json()['request_id']
+        self.assertEqual(self._json('transfer_add_rows', tr, self._read(header, rows))['accepted'], 5)
+        self.assertTrue(self.client.post(reverse('transfer_finish', args=[tr])).json()['success'])
+        return tr
+
+    def test_bulk_receipt_updates_only_the_two_with_a_value(self):
+        tr = self._bulk_request()
+        rows = self._read(['Barcode No', 'Updated Location', 'Reference Location'],
+                          [(f'RL-{i}', f'New {i}', 'NEW REF' if i in (1, 3) else None) for i in range(5)])
+        self.assertEqual(self._json('transfer_receive_rows', tr, rows)['received'], 5)
+        self.assertEqual(self._refs(), ['OLD REF', 'NEW REF', 'OLD REF', 'NEW REF', 'OLD REF'])
+
+    def test_value_in_request_file_is_applied_only_on_receipt(self):
+        tr = self._bulk_request(['Barcode No', 'Reference Location'], [(f'RL-{i}', 'FROM REQUEST' if i == 0 else '') for i in range(5)])
+        self.assertEqual(set(self._refs()), {'OLD REF'})
+        rows = self._read(['Barcode No', 'Location'], [(f'RL-{i}', 'New') for i in range(5)])
+        self._json('transfer_receive_rows', tr, rows)
+        self.assertEqual(self._refs(), ['FROM REQUEST'] + ['OLD REF'] * 4)
+
+    def test_product_without_the_field_does_not_crash(self):
+        from apps.inventory import views
+        tr = self._bulk_request()
+        real, odd = views._related_inventory_objects, self.items[0].id
+        # Stand-in for a product type whose record has no Reference Location field.
+        fake = lambda product: [product.category] if product.id == odd else real(product)
+        rows = self._read(['Barcode No', 'Location', 'Reference Location'], [(f'RL-{i}', 'New', 'X') for i in range(5)])
+        with mock.patch.object(views, '_related_inventory_objects', side_effect=fake):
+            got = self._json('transfer_receive_rows', tr, rows)
+        self.assertEqual((got['received'], got['errors']), (5, []))
+        self.assertEqual(self._refs(), ['OLD REF', 'X', 'X', 'X', 'X'])
+
+    def test_single_transfer(self):
+        from apps.inventory.models import TransferRequestItem
+
+        def transfer(product, requested, received):
+            res = self.client.post(reverse('transfer_inventory'), {
+                'product_id': product.id, 'destination_warehouse': 'WH2', 'remarks': 'x', 'reference_location': requested}).json()
+            item = TransferRequestItem.objects.get(product=product)
+            data = {'destination_location': 'Rack 9'}
+            if received is not None:
+                data['reference_location'] = received
+            self.assertTrue(self.client.post(reverse('receive_transfer_item', args=[res['transfer_request_id'], item.id]), data).json()['success'])
+        transfer(self.items[0], '', '')                   # nothing given -> kept
+        transfer(self.items[1], 'REQ', 'REQ')             # given when requesting
+        transfer(self.items[2], '', 'AT RECEIPT')         # given when approving
+        transfer(self.items[3], 'REQ', '')                # cleared when approving -> kept
+        transfer(self.items[4], '', 'L' * 400)            # too long -> cut, not an error
+        self.assertEqual(self._refs(), ['OLD REF', 'REQ', 'AT RECEIPT', 'OLD REF', 'L' * 255])
+
+    def test_old_one_shot_excel_endpoints(self):
+        tr = self.client.post(reverse('create_transfer_request'), {
+            'source_warehouse': 'WH1', 'destination_warehouse': 'WH2',
+            'file': self._xlsx(['Barcode'], [(f'RL-{i}',) for i in range(5)])}).json()['request_id']
+        got = self.client.post(reverse('receive_transfer_request', args=[tr]), {
+            'file': self._xlsx(['Barcode', 'Location', 'Ref. Location'], [('RL-0', 'N', 'R0'), ('RL-1', 'N', None)])}).json()
+        self.assertEqual(got['received'], 2)
+        self.assertEqual(self._refs()[:2], ['R0', 'OLD REF'])

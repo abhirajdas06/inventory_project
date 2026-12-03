@@ -35,7 +35,7 @@
             <div class="col-12">
               <label class="form-label">Barcode Excel</label>
               <input type="file" class="form-control" name="file" accept=".xlsx" required>
-              <div class="form-text">Required heading: Barcode or Barcode No.</div>
+              <div class="form-text">Required heading: Barcode or Barcode No. Optional: Reference Location (blank cells keep the current one).</div>
             </div>
             <div class="col-12">
               <label class="form-label">Remarks</label>
@@ -59,7 +59,7 @@
             Approve a pending line manually by entering its received location, or use the bulk receipt upload for a request.
           </p>
           <button type="button" class="btn btn-outline-primary btn-sm receive-transfer-btn">Bulk receipt upload</button>
-          <span class="badge bg-light text-dark border ms-2">Receipt Excel headings: Barcode and Updated Location</span>
+          <span class="badge bg-light text-dark border ms-2">Receipt Excel headings: Barcode, Updated Location, Reference Location (optional)</span>
         </div>
       </div>
       {% endif %}
@@ -128,7 +128,7 @@
           {% endfor %}
         </select>
         <input type="file" class="form-control" name="file" accept=".xlsx" required>
-        <div class="form-text">Headings: Barcode/Barcode No and Location/Updated Location.</div>
+        <div class="form-text">Headings: Barcode/Barcode No and Location/Updated Location. Optional: Reference Location (blank cells keep the current one).</div>
         <div class="transfer-progress mt-3 d-none">
           <div class="progress" style="height: 18px;"><div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%">0%</div></div>
           <div class="small text-muted mt-1 transfer-progress-text"></div>

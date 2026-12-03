@@ -206,6 +206,9 @@ class TransferRequestItem(models.Model):
     destination_location = models.CharField(max_length=255, blank=True)
     received_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='received_transfer_items')
     received_at = models.DateTimeField(null=True, blank=True)
+    # Optional: the item's new Reference Location. May be given when requesting
+    # or when receiving; only applied on receipt. Blank = leave it as it is.
+    new_reference_location = models.CharField(max_length=255, blank=True, default='')
     cancelled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='cancelled_transfer_items')
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.TextField(blank=True)

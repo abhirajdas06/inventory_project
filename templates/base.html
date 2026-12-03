@@ -1449,6 +1449,10 @@
         </select>
       </div>
       <div class="mb-2">
+        <label class="form-label">Reference Location <span class="text-muted small">(optional)</span></label>
+        <input type="text" id="globalTransferReference" class="form-control" maxlength="255" placeholder="Leave blank to keep the current one">
+      </div>
+      <div class="mb-2">
         <label class="form-label">Remarks</label>
         <textarea id="globalTransferRemarks" class="form-control" rows="2" required></textarea>
       </div>
@@ -2238,6 +2242,7 @@
         document.getElementById('globalTransferProductId').value = productId;
         document.getElementById('globalTransferItemLabel').textContent = rowLabel(transferBtn);
         document.getElementById('globalTransferRemarks').value = '';
+        document.getElementById('globalTransferReference').value = '';
         document.getElementById('globalTransferMsg').textContent = '';
         new bootstrap.Modal(document.getElementById('globalTransferModal')).show();
     });
@@ -2255,6 +2260,7 @@
             product_id: productId,
             destination_warehouse: document.getElementById('globalTransferWarehouse').value,
             destination_location: '',
+            reference_location: document.getElementById('globalTransferReference').value.trim(),
             remarks: remarks,
             csrfmiddlewaretoken: csrfToken()
         });

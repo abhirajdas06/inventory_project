@@ -1091,6 +1091,7 @@ def transfer_inventory(request):
                 barcode=_barcode_for_product(product),
                 source_location=source_location,
                 destination_location='',
+                new_reference_location=_clean_reference_location(request.POST.get('reference_location')),
             )
         log_activity(
             action='TRANSFER_REQUEST', module='INVENTORY', entity=product.name,
@@ -1165,7 +1166,18 @@ def transfer_inventory(request):
     return JsonResponse({'success': False, 'error': 'Invalid method'})
 
 
+REFERENCE_LOCATION_HEADERS = {
+    'reference location', 'ref location', 'ref loc', 'updated reference location', 'new reference location',
+}
+
+
+def _clean_reference_location(value):
+    return ' '.join(str(value or '').split())[:255]
+
+
 def _transfer_sheet_rows(upload):
+    """Yield (row_no, barcode, location, reference_location). Only the barcode
+    column is required; the other two are '' when the column or cell is blank."""
     try:
         workbook = load_workbook(upload, read_only=True, data_only=True)
         sheet = workbook.active
@@ -1175,13 +1187,16 @@ def _transfer_sheet_rows(upload):
         raise ValueError(f'Unable to read Excel file: {exc}')
     barcode_index = next((i for i, name in enumerate(headers) if name in ('barcode', 'barcode no', 'barcode no.', 'barcode number')), None)
     location_index = next((i for i, name in enumerate(headers) if name in ('location', 'updated location', 'destination location')), None)
+    reference_index = next((i for i, name in enumerate(headers)
+                            if ' '.join(name.replace('.', ' ').split()) in REFERENCE_LOCATION_HEADERS), None)
     if barcode_index is None:
         raise ValueError('Excel needs a Barcode or Barcode No column')
     for row_no, row in enumerate(iterator, start=2):
         barcode = str(row[barcode_index] or '').strip() if barcode_index < len(row) else ''
         location = str(row[location_index] or '').strip() if location_index is not None and location_index < len(row) else ''
+        reference = row[reference_index] if reference_index is not None and reference_index < len(row) else ''
         if barcode:
-            yield row_no, barcode, location
+            yield row_no, barcode, location, _clean_reference_location(reference)
 
 
 @login_required
@@ -1279,8 +1294,9 @@ def create_transfer_request(request):
         transfer_request = TransferRequest.objects.create(source_warehouse=source, destination_warehouse=destination,
             remarks=formatted_remarks, requested_by=request.user)
         TransferRequestItem.objects.bulk_create([
-            TransferRequestItem(request=transfer_request, product=product, barcode=barcode, source_location=location)
-            for product, barcode, location in accepted
+            TransferRequestItem(request=transfer_request, product=product, barcode=barcode, source_location=location,
+                                new_reference_location=reference)
+            for product, barcode, location, reference in accepted
         ], batch_size=1000)
     log_activity(action='TRANSFER_REQUEST', module='INVENTORY', entity=f'TR-{transfer_request.id}', user=request.user,
                  warehouse=source, new_values={'destination_warehouse': destination, 'items': len(accepted), 'rejected': len(errors)},
@@ -1289,13 +1305,13 @@ def create_transfer_request(request):
 
 
 def _eligible_transfer_rows(rows, source):
-    """[(row_no, barcode, _)] -> ([(product, barcode, location)], [error lines]).
+    """[(row_no, barcode, _, reference)] -> ([(product, barcode, location, reference)], [error lines]).
     Everything is looked up in a few batched queries (not ~15 per barcode), so
     thousands of barcodes are fine."""
-    products = _bulk_products_by_barcode(barcode for _, barcode, _ in rows)
+    products = _bulk_products_by_barcode(row[1] for row in rows)
     states = _bulk_transfer_states([p.id for p in products.values()])
     errors, seen, accepted = [], set(), []
-    for row_no, barcode, _ in rows:
+    for row_no, barcode, _, reference in rows:
         barcode_key = barcode.upper()
         if barcode_key in seen:
             errors.append(f'Row {row_no}: duplicate barcode')
@@ -1314,7 +1330,7 @@ def _eligible_transfer_rows(rows, source):
         elif state['store'] != source:
             errors.append(f'Row {row_no}: product is not in source store {source} ({barcode})')
         else:
-            accepted.append((state['product'], barcode, state['location']))
+            accepted.append((state['product'], barcode, state['location'], reference))
     return accepted, errors
 
 
@@ -1334,7 +1350,8 @@ def _json_rows(request):
     clean = []
     for r in rows:
         if isinstance(r, dict) and str(r.get('barcode') or '').strip():
-            clean.append((r.get('row'), str(r['barcode']).strip(), str(r.get('location') or '').strip()))
+            clean.append((r.get('row'), str(r['barcode']).strip(), str(r.get('location') or '').strip(),
+                          _clean_reference_location(r.get('reference_location'))))
     return clean
 
 
@@ -1352,12 +1369,12 @@ def transfer_read_file(request):
     except ValueError as exc:
         return JsonResponse({'success': False, 'error': str(exc)})
     out, errors, seen = [], [], set()
-    for row_no, barcode, location in rows:
+    for row_no, barcode, location, reference in rows:
         if barcode.upper() in seen:
             errors.append(f'Row {row_no}: duplicate barcode ({barcode})')
             continue
         seen.add(barcode.upper())
-        out.append({'row': row_no, 'barcode': barcode, 'location': location})
+        out.append({'row': row_no, 'barcode': barcode, 'location': location, 'reference_location': reference})
     if not out:
         return JsonResponse({'success': False, 'error': 'No barcodes found in the file', 'errors': errors})
     return JsonResponse({'success': True, 'rows': out, 'errors': errors, 'chunk_size': 500})
@@ -1391,8 +1408,9 @@ def transfer_add_rows(request, request_id):
         return JsonResponse({'success': False, 'error': 'Invalid request'}, status=400)
     accepted, errors = _eligible_transfer_rows(rows, transfer_request.source_warehouse)
     TransferRequestItem.objects.bulk_create([
-        TransferRequestItem(request=transfer_request, product=product, barcode=barcode, source_location=location)
-        for product, barcode, location in accepted
+        TransferRequestItem(request=transfer_request, product=product, barcode=barcode, source_location=location,
+                                new_reference_location=reference)
+        for product, barcode, location, reference in accepted
     ], batch_size=1000)
     return JsonResponse({'success': True, 'accepted': len(accepted), 'errors': errors})
 
@@ -1427,7 +1445,7 @@ def transfer_receive_rows(request, request_id):
         return JsonResponse({'success': False, 'error': 'Invalid request'}, status=400)
     pending = {item.barcode.upper(): item for item in transfer_request.items.filter(PENDING_TRANSFER_ITEM)}
     errors, to_receive, seen = [], [], set()
-    for row_no, barcode, location in rows:
+    for row_no, barcode, location, reference in rows:
         item = pending.get(barcode.upper())
         if not item or barcode.upper() in seen:
             errors.append(f'Row {row_no}: barcode is not pending on this transfer request ({barcode})')
@@ -1436,7 +1454,7 @@ def transfer_receive_rows(request, request_id):
             errors.append(f'Row {row_no}: updated location is required ({barcode})')
             continue
         seen.add(barcode.upper())
-        to_receive.append((item, location))
+        to_receive.append((item, location, reference))
     received = _receive_transfer_items(transfer_request, to_receive, request.user)
     pending_count = _refresh_transfer_status(transfer_request)
     return JsonResponse({'success': True, 'received': received, 'pending': pending_count, 'errors': errors})
@@ -1489,7 +1507,7 @@ def receive_transfer_request(request, request_id):
         return JsonResponse({'success': False, 'error': str(exc)})
     pending = {item.barcode.upper(): item for item in transfer_request.items.filter(PENDING_TRANSFER_ITEM)}
     errors, to_receive, seen = [], [], set()
-    for row_no, barcode, destination_location in rows:
+    for row_no, barcode, destination_location, reference in rows:
         item = pending.get(barcode.upper())
         if not item or barcode.upper() in seen:
             errors.append(f'Row {row_no}: barcode is not pending on this transfer request ({barcode})')
@@ -1498,27 +1516,31 @@ def receive_transfer_request(request, request_id):
             errors.append(f'Row {row_no}: updated location is required ({barcode})')
             continue
         seen.add(barcode.upper())
-        to_receive.append((item, destination_location))
+        to_receive.append((item, destination_location, reference))
     received = _receive_transfer_items(transfer_request, to_receive, request.user)
     pending_count = _refresh_transfer_status(transfer_request)
     return JsonResponse({'success': True, 'received': received, 'pending': pending_count, 'errors': errors})
 
 
 def _receive_transfer_items(transfer_request, to_receive, user):
-    """Receive [(TransferRequestItem, new location)] in bulk: move the location
-    on each item's inventory record, write the transfer + stock-in + timeline
-    records, mark the items received. Batched, so thousands of rows are fine.
-    Each item keeps its status (a Faulty item stays Faulty after moving)."""
+    """Receive [(TransferRequestItem, new location, new reference location)] in
+    bulk: move the location on each item's inventory record, write the transfer +
+    stock-in + timeline records, mark the items received. Batched, so thousands
+    of rows are fine. Each item keeps its status (a Faulty item stays Faulty).
+
+    Reference Location is optional per item: the value given now, else the one
+    given with the request, else it is left as it is. Records of a product type
+    without that field are skipped."""
     from apps.core.models import AssetTimelineEvent
     if not to_receive:
         return 0
-    states = _bulk_transfer_states([item.product_id for item, _ in to_receive])
+    states = _bulk_transfer_states([item.product_id for item, _, _ in to_receive])
     today, stamp = date.today(), now()
     remarks = format_dated_remark(f'Transfer request TR-{transfer_request.id}', today)
     actor = user if getattr(user, 'is_authenticated', False) else None
-    location_updates = {}
+    location_updates, reference_updates = {}, {}
     transfers, transactions_, events = [], [], []
-    for item, location in to_receive:
+    for item, location, reference in to_receive:
         state = states.get(item.product_id)
         if state is None:
             continue
@@ -1527,6 +1549,15 @@ def _receive_transfer_items(transfer_request, to_receive, user):
             if hasattr(obj, 'location'):
                 obj.location = location
                 location_updates.setdefault(type(obj), []).append(obj)
+        reference = reference or item.new_reference_location
+        reference_applied = False
+        if reference:
+            for obj in _related_inventory_objects(product):
+                if any(f.name == 'reference_location' for f in obj._meta.concrete_fields):
+                    obj.reference_location = reference
+                    reference_updates.setdefault(type(obj), []).append(obj)
+                    reference_applied = True
+        item.new_reference_location = reference if reference_applied else ''
         transfers.append(InventoryTransfer(
             product=product, source_warehouse=transfer_request.source_warehouse,
             destination_warehouse=transfer_request.destination_warehouse, source_location=item.source_location,
@@ -1538,18 +1569,22 @@ def _receive_transfer_items(transfer_request, to_receive, user):
         events.append(AssetTimelineEvent(
             product=product, event_type='TRANSFER', performed_by=actor,
             warehouse=transfer_request.destination_warehouse, location=location,
-            remarks=f'Received against TR-{transfer_request.id}', details={}))
+            remarks=f'Received against TR-{transfer_request.id}',
+            details={'reference_location': reference} if reference_applied else {}))
         item.destination_location = location
         item.received_by = actor
         item.received_at = stamp
-    received_items = [item for item, _ in to_receive if item.received_at == stamp]
+    received_items = [item for item, _, _ in to_receive if item.received_at == stamp]
     with transaction.atomic():
         for model, objs in location_updates.items():
             model.objects.bulk_update(objs, ['location'], batch_size=1000)
+        for model, objs in reference_updates.items():
+            model.objects.bulk_update(objs, ['reference_location'], batch_size=1000)
         InventoryTransfer.objects.bulk_create(transfers, batch_size=1000)
         InventoryTransaction.objects.bulk_create(transactions_, batch_size=1000)
         AssetTimelineEvent.objects.bulk_create(events, batch_size=1000)
-        TransferRequestItem.objects.bulk_update(received_items, ['destination_location', 'received_by', 'received_at'], batch_size=1000)
+        TransferRequestItem.objects.bulk_update(
+            received_items, ['destination_location', 'new_reference_location', 'received_by', 'received_at'], batch_size=1000)
     return len(received_items)
 
 
@@ -1647,29 +1682,18 @@ def receive_transfer_item(request, request_id, item_id):
     if item.cancelled_at:
         return JsonResponse({'success': False, 'error': 'This item was cancelled from the transfer request'})
     transfer_request = item.request
+    reference = _clean_reference_location(request.POST.get('reference_location'))
+    if 'reference_location' in request.POST:
+        # The dialog shows the value given with the request: what is in the box
+        # now is final, so clearing it means "leave the item's as it is".
+        item.new_reference_location = reference
     with transaction.atomic():
-        _set_product_location(item.product, destination_location)
-        InventoryTransfer.objects.create(
-            product=item.product, source_warehouse=transfer_request.source_warehouse,
-            destination_warehouse=transfer_request.destination_warehouse,
-            source_location=item.source_location, destination_location=destination_location,
-            remarks=format_dated_remark(f'Transfer request TR-{transfer_request.id}', date.today()), transferred_by=request.user,
-        )
-        InventoryTransaction.objects.create(
-            product=item.product, transaction_type='IN', store_location=transfer_request.destination_warehouse,
-            stock_status=_in_stock_status(item.product) or 'LIVE', stock_in_date=date.today(), performed_by=request.user,
-        )
-        item.destination_location = destination_location
-        item.received_by = request.user
-        item.received_at = now()
-        item.save(update_fields=['destination_location', 'received_by', 'received_at'])
+        _receive_transfer_items(transfer_request, [(item, destination_location, reference)], request.user)
         pending_count = _refresh_transfer_status(transfer_request)
     log_activity(action='TRANSFER_RECEIVED', module='INVENTORY', entity=item.product.name, entity_id=item.product.id,
                  user=request.user, warehouse=transfer_request.destination_warehouse, location=destination_location,
-                 new_values={'transfer_request_id': transfer_request.id}, remarks='Single-item transfer receipt')
-    log_timeline(product=item.product, event_type='TRANSFER', user=request.user,
-                 warehouse=transfer_request.destination_warehouse, location=destination_location,
-                 remarks=f'Received against TR-{transfer_request.id}')
+                 new_values={'transfer_request_id': transfer_request.id, 'reference_location': item.new_reference_location},
+                 remarks='Single-item transfer receipt')
     return JsonResponse({'success': True, 'pending': pending_count})
 
 

@@ -50,6 +50,7 @@
           <th>Barcode</th>
           <th>Source Location</th>
           <th>Received Location</th>
+          <th title="New Reference Location given with this transfer; blank = not changed">New Reference Location</th>
           <th>Status</th>
           <th class="text-end">Action</th>
         </tr>
@@ -65,6 +66,7 @@
           <td><code>{{ item.display_barcode|default:"-" }}</code></td>
           <td>{{ item.source_location|default:"-" }}</td>
           <td>{{ item.destination_location|default:"-" }}</td>
+          <td>{{ item.new_reference_location|default:"-" }}</td>
           <td>
             {% if item.received_at %}
               <span class="badge bg-success">Received</span>
@@ -80,7 +82,7 @@
             {% if not item.received_at and not item.cancelled_at %}{% if can_receive or can_cancel %}
             <div class="d-inline-flex gap-1">
               {% if can_receive %}
-              <button class="btn btn-sm btn-outline-primary receive-single-transfer-btn" data-item-id="{{ item.id }}"
+              <button class="btn btn-sm btn-outline-primary receive-single-transfer-btn" data-item-id="{{ item.id }}" data-reference="{{ item.new_reference_location }}"
                       data-label="TR-{{ transfer_request.id }} - {{ item.product.name }} - {{ item.display_barcode|default:'No barcode' }}">Approve one</button>
               {% endif %}
               {% if can_cancel %}
@@ -92,7 +94,7 @@
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="7" class="text-center text-muted py-4">No items{% if q or state %} match{% endif %}.</td></tr>
+        <tr><td colspan="8" class="text-center text-muted py-4">No items{% if q or state %} match{% endif %}.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -117,6 +119,8 @@
       <div class="modal-body">
         <label class="form-label" for="receiveSingleTransferLocation">Received location</label>
         <input class="form-control" name="destination_location" id="receiveSingleTransferLocation" required>
+        <label class="form-label mt-2" for="receiveSingleTransferReference">Reference location <span class="text-muted small">(optional)</span></label>
+        <input class="form-control" name="reference_location" id="receiveSingleTransferReference" maxlength="255" placeholder="Leave blank to keep the current one">
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -136,6 +140,7 @@ document.addEventListener('click', event => {
   activeItemId = button.dataset.itemId;
   document.getElementById('receiveSingleTransferLabel').textContent = button.dataset.label || '';
   document.getElementById('receiveSingleTransferLocation').value = '';
+  document.getElementById('receiveSingleTransferReference').value = button.dataset.reference || '';
   new bootstrap.Modal(document.getElementById('receiveSingleTransferModal')).show();
 });
 document.getElementById('receiveSingleTransferForm').addEventListener('submit', async event => {
